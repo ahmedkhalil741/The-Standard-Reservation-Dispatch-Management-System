@@ -206,6 +206,13 @@
   .fare-box .lbl{font-family:var(--mono);font-size:0.68rem;letter-spacing:0.08em;
                  text-transform:uppercase;color:var(--steel)}
   .fare-box button{padding:9px 16px;font-size:0.85rem}
+  /* The two payment dropdowns, on their own line under the number boxes. */
+  .fare-split-pay{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+    width:100%;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+  .fare-split-pay .sp-head{margin-right:2px}
+  .fare-split-pay label{display:flex;gap:6px;align-items:center}
+  .fare-split-pay select{background:var(--panel);border:1px solid var(--line);
+    color:var(--ink);border-radius:8px;padding:8px 10px;font-size:0.9rem}
   /* The price box used to be one field called "New fare", which meant a
      hand-priced ride got a total with nothing behind it - no toll, no card
      fee, no tip - while every ride the calculator priced had the full
@@ -791,6 +798,15 @@
     placesOn(input);
     input.focus();
   }
+  // The payment methods the fare engine knows how to price. Kept to the three
+  // in _card-fee.js on purpose: a value it has never seen is a silent zero-fee
+  // ride, which is the quietest way to lose money in this whole system.
+  const PAY_OPTS = ['Cash', 'Card', 'Zelle']
+    .map((v) => '<option value="' + v + '">' + v + '</option>').join('');
+
+  // "Cash" when both legs match, "Cash out / Card back" when they do not.
+  function payLabel(a, b){ return a === b ? a : (a + ' out / ' + b + ' back'); }
+
   // ---- ROUND TRIP ----
   function roundTrip(){
     const on = document.getElementById('a-roundtrip');
@@ -846,7 +862,7 @@
     }catch(e){ /* no autocomplete is worse than none of the page */ }
   }
 
-  const BUILD = '8 Nov 2026, the dispatch says why the $10 is missing';
+  const BUILD = '19 Dec 2026, round trips show both legs and can be paid two ways';
   (async function checkBuild(){
     try {
       const res = await fetch(location.pathname + '?v=' + Date.now(), { cache: 'no-store' });
@@ -1069,6 +1085,9 @@
           'Back \u2014 ' + (ride.returnWhen || 'time to confirm') + '\n' + rtRoute +
           (ride.vehicle ? '\n\n' + String(ride.vehicle) + '.' : '') + '\n' +
           (ride.fare ? money(ride.fare) + ' for both trips' + offShort : '') +
+          // Only when the two legs differ. "Paying: Card" on a trip paid one
+          // way the whole time is a line that tells nobody anything.
+          (/\//.test(String(ride.payMethod || '')) ? '\nPaying: ' + ride.payMethod + '.' : '') +
           (tipN ? '\nTip separate, about $' + tipN + ' if you\u2019d like.' : '') +
           '\n\n' + closing + heldOver +
           '\nAny changes, just text this number.'
@@ -1787,6 +1806,22 @@
             '<label class="f-why-wrap"><span class="lbl">Why</span>' +
               '<input type="text" class="fare-in f-why" placeholder="first ride, loyalty credit\u2026"></label>' +
           '</div>' +
+          // ---- PAID HOW, ONE LEG EACH WAY ----
+          //
+          // Ahmed, 19 December: a customer pays cash on the way out and puts
+          // the return on a card. One row, one payment cell, so this writes
+          // the pair into it as words.
+          //
+          // Hidden unless the ride actually has a return leg - a one-way
+          // booking has nothing to split and the extra row would just be
+          // noise on every card.
+          '<div class="fare-split-pay" hidden>' +
+            '<span class="lbl sp-head">Paid how</span>' +
+            '<label><span class="lbl">Out</span>' +
+              '<select class="fare-in f-pay1">' + PAY_OPTS + '</select></label>' +
+            '<label><span class="lbl">Back</span>' +
+              '<select class="fare-in f-pay2">' + PAY_OPTS + '</select></label>' +
+          '</div>' +
           '<div class="fare-first" hidden>' +
             '<button class="btn-line f-first">New customer \u2014 take $10 off</button>' +
           '</div>' +
@@ -1835,6 +1870,30 @@
   document.addEventListener('input', (e) => {
     const inp = e.target.closest('.fare-box input');
     if (inp) fareBoxSum(inp.closest('.fare-box'));
+
+    // ---- A CARD FEE IS CHARGED ON WHAT IS ACTUALLY SWIPED ----
+    //
+    // If one leg is cash and the other is card, the fee belongs on the card
+    // leg alone. Charging it on the whole round trip overcharges by roughly
+    // the fee on a leg nobody put on a card.
+    //
+    // The leg's share is half of fare plus tolls. That is exact when both
+    // legs are the same route reversed and approximate when they are not -
+    // and it is a suggestion in an editable box, not a figure written behind
+    // his back. Ahmed types the real one over it when it matters.
+    const payPick = e.target.closest('.f-pay1, .f-pay2');
+    if (payPick) {
+      const box = payPick.closest('.fare-box');
+      const n = (v) => { const x = parseFloat(String(v || '').trim()); return isFinite(x) && x >= 0 ? x : 0; };
+      const a = box.querySelector('.f-pay1').value;
+      const b = box.querySelector('.f-pay2').value;
+      const legs = (a === 'Card' ? 1 : 0) + (b === 'Card' ? 1 : 0);
+      const whole = n(box.querySelector('.f-fare').value) + n(box.querySelector('.f-toll').value);
+      const basis = legs === 2 ? whole : legs === 1 ? whole / 2 : 0;
+      box.querySelector('.f-card').value =
+        basis > 0 ? (Math.round((basis * 0.026 + 0.15) * 100) / 100).toFixed(2) : '';
+      fareBoxSum(box);
+    }
   });
 
   document.addEventListener('click', async (e) => {
@@ -2030,6 +2089,27 @@
         const first = box.querySelector('.fare-first');
         const done = ride.customer ? (parseInt(ride.customer.completedRides, 10) || 0) : null;
         first.hidden = !(done === 0 && !num(ride.discount));
+
+        // ---- THE TWO PAYMENT DROPDOWNS ----
+        //
+        // Only on a ride that has a return leg. The pair is read back out of
+        // the one payment cell: "Cash out / Card back" splits on the slash,
+        // anything else sets both to the same thing.
+        const sp = box.querySelector('.fare-split-pay');
+        const hasReturn = Boolean(ride.returnWhen || ride.returnPickup || ride.returnDropoff);
+        sp.hidden = !hasReturn;
+        if (hasReturn) {
+          const raw = String(ride.payMethod || '').trim();
+          const parts = raw.split('/').map((x) => x.replace(/\b(out|back)\b/gi, '').trim());
+          // An unrecognised value falls back to Cash rather than to the first
+          // option by accident - a wrong default that quietly adds a card fee
+          // is worse than one that quietly does not.
+          const pick = (v) => ['Cash', 'Card', 'Zelle']
+            .find((o) => o.toLowerCase() === String(v || '').toLowerCase()) || 'Cash';
+          sp.querySelector('.f-pay1').value = pick(parts[0]);
+          sp.querySelector('.f-pay2').value = pick(parts.length > 1 ? parts[1] : parts[0]);
+        }
+
         fareBoxSum(box);
         box.querySelector('.f-fare').focus();
         box.querySelector('.f-fare').select();
@@ -2323,6 +2403,13 @@
       const discount = box.querySelector('.f-disc').value.trim();
       const discountReason = box.querySelector('.f-why').value.trim();
 
+      // Sent only for a round trip. On a one-way the row keeps the payment
+      // method it was booked with, which is the one place it is still set.
+      const sp = box.querySelector('.fare-split-pay');
+      const payMethod = (sp && !sp.hidden)
+        ? payLabel(sp.querySelector('.f-pay1').value, sp.querySelector('.f-pay2').value)
+        : '';
+
       if(baseFare === ''){
         out.className = 'result fareres show';
         out.innerHTML = '<span class="bad">Put a fare in. Tolls and the card fee can stay empty.</span>';
@@ -2337,7 +2424,7 @@
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ token, bookingId: ride.bookingId, rowNumber: ride.rowNumber, pickup: ride.pickup,
                                  dropoff: ride.dropoff, dateTime: ride.dateTime,
-                                 baseFare, toll, cardFee, discount, discountReason })
+                                 baseFare, toll, cardFee, discount, discountReason, payMethod })
         });
         const j = await res.json();
         if(!res.ok || j.error) throw new Error(j.error || ('Error ' + res.status));
@@ -2347,6 +2434,7 @@
         ride.fare    = String(j.fare);
         ride.toll    = j.toll ? String(j.toll) : '';
         ride.cardFee = j.cardFee ? String(j.cardFee) : '';
+        if (j.payMethod) ride.payMethod = j.payMethod;
         ride.tip     = j.tip ? String(j.tip) : '';
         if(j.discount !== null && j.discount !== undefined){
           ride.discount = j.discount ? String(j.discount) : '';

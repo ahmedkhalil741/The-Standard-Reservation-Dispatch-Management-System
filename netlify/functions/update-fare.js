@@ -28,7 +28,7 @@ exports.handler = async function (event) {
 
   try {
     const { token, bookingId, rowNumber, pickup, dropoff, dateTime, fare, baseFare, cardFee, toll, note,
-            discount, discountReason } =
+            discount, discountReason, payMethod } =
       JSON.parse(event.body || '{}');
     if (token !== expected) return { statusCode: 401, body: JSON.stringify({ error: 'Wrong passcode.' }) };
 
@@ -130,6 +130,23 @@ exports.handler = async function (event) {
     }
     if (note) cells.notes = [existing.notes, note].filter((x) => x && x !== 'N/A').join(' · ');
 
+    // ---- HOW IT WAS PAID, INCLUDING ONE LEG EACH WAY ----
+    //
+    // Ahmed, 19 December: "some people paid the first ride with cash and maybe
+    // the other ride with card". A round trip is one row, so there is one
+    // payment_method cell for two journeys, and until now nothing could write
+    // to it after the booking was taken.
+    //
+    // NO NEW COLUMN, Ahmed's call. A split goes into the cell that already
+    // exists, in words - "Cash out / Card back". The cost of that is his to
+    // carry and he knows it: when he groups by payment method at year end,
+    // a split reads as its own value rather than as one of each.
+    //
+    // Written only when asked. Left out, the row keeps what it had, which is
+    // what makes correcting a toll or a fare safe.
+    const pay = String(payMethod == null ? '' : payMethod).trim().slice(0, 60);
+    if (pay) cells.payment_method = pay;
+
     await sheets.spreadsheets.values.update({
       spreadsheetId,
       range: `${BOOKINGS_TAB}!A${atRow}:${lastColumn}${atRow}`,
@@ -166,6 +183,7 @@ exports.handler = async function (event) {
         fare: amount,
         toll: tollAmount,
         cardFee: cardAmount,
+        payMethod: pay || null,
         discount: discountAmount,
         tip: tipAmount,
         steps,
