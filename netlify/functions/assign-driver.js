@@ -103,6 +103,7 @@ exports.handler = async function (event) {
     const { token, driverKey, notify, bookingId, rowNumber, fare: storedFare, when: storedWhen,
             toll: storedToll, cardFee: storedCardFee, tip: storedTip,
             pickup, dropoff, dateTime, name, phone, vehicle,
+            returnWhen, returnPickup, returnDropoff,
             passengers, carSeats, flight, temp, elderly, notes, payMethod } = JSON.parse(event.body);
 
     if (token !== expected) return { statusCode: 401, body: JSON.stringify({ error: 'Wrong passcode.' }) };
@@ -120,6 +121,20 @@ exports.handler = async function (event) {
     if (!driver) return { statusCode: 404, body: JSON.stringify({ error: `No driver called "${driverKey}". Check the Drivers tab in the sheet.` }) };
 
     const when = storedWhen || formatRequestedDateTime(dateTime);
+
+    // ---- ROUND TRIP: BOTH LEGS, OR THE DRIVER KNOWS HALF THE JOB ----
+    //
+    // Ahmed, 19 December. The ride sheet printed the outbound and stopped, so
+    // a driver handed a round trip saw one pickup and one drop-off and had no
+    // idea he was wanted again days later. The fare made it worse rather than
+    // better: the total in the sheet covers BOTH legs, so it looked steep for
+    // the single journey printed above it.
+    //
+    // Nothing new is stored for this. The sheet already has return_datetime,
+    // return_pickup and return_dropoff, and list-bookings already hands them
+    // over as returnWhen / returnPickup / returnDropoff. They were simply
+    // never read here.
+    const isRoundTrip = Boolean(returnWhen || returnPickup || returnDropoff);
 
     // THE BUG THIS REPLACES: the ride sheet re-calculated the fare from
     // scratch. estimateFare treats anything that isn't exactly "sedan" as an
@@ -169,7 +184,7 @@ exports.handler = async function (event) {
         `Fare: ${money(driving > 0 ? driving : 0)}`,
         tollNum ? `Tolls: ${money(tollNum)}` : null,
         cardNum ? `Card fee: ${money(cardNum)}` : null,
-        `TOTAL TO COLLECT: ${money(totalNum)}`,
+        `TOTAL TO COLLECT: ${money(totalNum)}${isRoundTrip ? ' \u2014 covers BOTH legs' : ''}`,
         // Below the total, and said to be on top of it. A tip is the
         // customer's decision and is never part of what gets collected, so
         // putting it in the running list would invite somebody to add it in.
@@ -184,10 +199,31 @@ exports.handler = async function (event) {
     }
 
     // ---- the ride sheet, written once and reused in all three places ----
+    // A blank return pickup means the outbound drop-off, and a blank return
+    // drop-off means the outbound pickup - the same rule the booking form
+    // uses, so the driver reads what the booking actually meant.
+    //
+    // No blank line between the legs: this array is .filter(Boolean)'d a few
+    // lines down, so an empty string would be dropped and the spacing would
+    // be a lie.
+    const legLines = isRoundTrip
+      ? [
+          'ROUND TRIP \u2014 two legs, both below',
+          `LEG 1 \u2014 ${when}`,
+          `Pick up: ${pickup}`,
+          `Drop off: ${dropoff}`,
+          `LEG 2 \u2014 ${returnWhen || 'TIME NOT SET \u2014 CHECK WITH AHMED'}`,
+          `Pick up: ${returnPickup || dropoff}`,
+          `Drop off: ${returnDropoff || pickup}`,
+        ]
+      : [
+          `${when}`,
+          `Pick up: ${pickup}`,
+          `Drop off: ${dropoff}`,
+        ];
+
     const sheetLines = [
-      `${when}`,
-      `Pick up: ${pickup}`,
-      `Drop off: ${dropoff}`,
+      ...legLines,
       `Passenger: ${name || 'not given'}${phone ? ` — ${phone}` : ''}`,
       `Car: ${vehicle || 'SUV'}${passengers ? ` · ${passengers} passenger${passengers === '1' ? '' : 's'}` : ''}`,
       (carSeats && carSeats !== '0' && carSeats !== 'None') ? `Car seats: ${carSeats}` : null,

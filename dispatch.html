@@ -951,6 +951,20 @@
       .replace(/\s*\(([A-Z]{3})\)[^,]*,[^,]*,\s*[A-Z]{2}\s*$/, ' ($1)')
       .trim();
     const route = tidy(ride.pickup) + (ride.dropoff ? ' \u2192 ' + tidy(ride.dropoff) : '');
+
+    // THE RETURN LEG, IN THE SAME SHAPE AS THE LINE ABOVE.
+    //
+    // Ahmed, 19 December. The confirmation named the outbound journey and the
+    // round-trip total in the same breath, so a customer saw one journey and
+    // a price that covered two. The second leg was in the sheet the whole
+    // time and simply never reached the message.
+    //
+    // A blank return pickup means the outbound drop-off, and a blank return
+    // drop-off means the outbound pickup - the booking form's own rule.
+    const rtRoute = (ride.returnWhen || ride.returnPickup || ride.returnDropoff)
+      ? tidy(ride.returnPickup || ride.dropoff) +
+        ' \u2192 ' + tidy(ride.returnDropoff || ride.pickup)
+      : '';
     const c = ride.customer || null;
     const credit = c && Number(c.creditOwed) > 0 ? Number(c.creditOwed) : 0;
     const pts = c && Number(c.points) > 0 ? Number(c.points) : 0;
@@ -1044,14 +1058,27 @@
       // paragraph is a customer skimming it, and the thing they skip is the
       // price. The route and the money go on their own lines, where the eye
       // finds them without reading a sentence to get there.
-      confirmed:
-        (first ? first + ' \u2014 you\u2019re' : 'You\u2019re') +
-        ' confirmed for ' + (ride.when || 'your ride') + '.\n\n' +
-        route + (ride.vehicle ? ', ' + String(ride.vehicle).toLowerCase() : '') + '.\n' +
-        (ride.fare ? money(ride.fare) + offShort : '') +
-        (tipN ? '\nTip separate, about $' + tipN + ' if you\u2019d like.' : '') +
-        '\n\n' + closing + heldOver +
-        '\nAny changes, just text this number.',
+      // A round trip gets both journeys, each under its own date, and the
+      // total says out loud that it covers the pair. Everything else - the
+      // discount line, the tip, the rewards closing - is word for word what a
+      // one-way confirmation says.
+      confirmed: rtRoute
+        ? (first ? first + ' \u2014 your' : 'Your') +
+          ' round trip is confirmed.\n\n' +
+          'Out \u2014 ' + (ride.when || 'time to confirm') + '\n' + route + '\n\n' +
+          'Back \u2014 ' + (ride.returnWhen || 'time to confirm') + '\n' + rtRoute +
+          (ride.vehicle ? '\n\n' + String(ride.vehicle) + '.' : '') + '\n' +
+          (ride.fare ? money(ride.fare) + ' for both trips' + offShort : '') +
+          (tipN ? '\nTip separate, about $' + tipN + ' if you\u2019d like.' : '') +
+          '\n\n' + closing + heldOver +
+          '\nAny changes, just text this number.'
+        : (first ? first + ' \u2014 you\u2019re' : 'You\u2019re') +
+          ' confirmed for ' + (ride.when || 'your ride') + '.\n\n' +
+          route + (ride.vehicle ? ', ' + String(ride.vehicle).toLowerCase() : '') + '.\n' +
+          (ride.fare ? money(ride.fare) + offShort : '') +
+          (tipN ? '\nTip separate, about $' + tipN + ' if you\u2019d like.' : '') +
+          '\n\n' + closing + heldOver +
+          '\nAny changes, just text this number.',
 
       completed: pts === 1
 
