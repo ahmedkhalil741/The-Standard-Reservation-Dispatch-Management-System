@@ -304,9 +304,20 @@ exports.handler = async function (event) {
       cardFeeLabel: fare.cardFeeLabel || null,
       total: fare.total,
       tipSuggested: fare.tipSuggested || null,
-      // So the confirmation screen can say "there and back" rather than
-      // showing one number with no hint that it covers two journeys.
-      roundTrip: Boolean(back),
+      // Without this the confirmation screen showed two leg fares and a total
+      // ten dollars apart with nothing in between to explain it.
+      firstRideOff: fare.discountApplied || 0,
+      // THE SAME SHAPE quote.js SENDS, which it was not until 19 December.
+      // This was a bare `true`, and the confirmation screen reads the two leg
+      // fares off this object - so it read them off a boolean, got undefined,
+      // and printed "$NaN" at the customer. Two endpoints feeding one panel
+      // have to agree on the shape; a boolean that means "yes, and there is
+      // more here" is the kind of half-truth that shows up on a screen.
+      roundTrip: back ? {
+        matched: true,
+        outboundFare: fare.outboundFare ?? null,
+        returnFare: fare.returnFare ?? null,
+      } : null,
     } : { matched: false, roundTrip: Boolean(back) };
 
     // The id goes back to whoever saved it, so the dispatch can address this

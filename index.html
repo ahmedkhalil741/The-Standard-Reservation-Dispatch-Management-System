@@ -1942,9 +1942,32 @@
     // return leg could not be shown at all, because half a quote is not one.
     const rt = q.roundTrip;
     const both = Boolean(rt);
-    const outFare = both && rt.outboundFare !== null ? rt.outboundFare : q.fare;
-    const rows = [`<div class="q-row"><span>${both ? 'Fare there' : 'Fare'}</span><b>${money(outFare)}</b></div>`];
-    if (both && rt.returnFare !== null) rows.push(`<div class="q-row"><span>Fare back</span><b>${money(rt.returnFare)}</b></div>`);
+
+    // THE $NaN BUG, 19 December. quote.js sends roundTrip as an OBJECT with
+    // the two leg fares in it. log-booking.js sent `roundTrip: true` - a bare
+    // boolean - so on the reservation-received screen `rt.outboundFare` read
+    // undefined off a boolean. The old guard asked `!== null`, which undefined
+    // passes, so the page printed money(undefined) and the customer was shown
+    // "Fare there $NaN / Fare back $NaN" above a correct total.
+    //
+    // log-booking now sends the object too, but the guard is the real fix: it
+    // asks whether there is a NUMBER here, so neither shape can print
+    // nonsense again. Without both legs it shows one honest line covering the
+    // pair rather than inventing a split.
+    const isNum = (v) => typeof v === 'number' && isFinite(v);
+    const haveLegs = both && isNum(rt.outboundFare) && isNum(rt.returnFare);
+
+    const rows = haveLegs
+      ? [`<div class="q-row"><span>Fare there</span><b>${money(rt.outboundFare)}</b></div>`,
+         `<div class="q-row"><span>Fare back</span><b>${money(rt.returnFare)}</b></div>`]
+      : [`<div class="q-row"><span>${both ? 'Fare there and back' : 'Fare'}</span><b>${money(q.fare)}</b></div>`];
+    // WHAT CAME OFF, ON ITS OWN LINE.
+    //
+    // The leg fares are the figures BEFORE any discount, so two rows of $110
+    // above a $215.76 total is a sum that does not work unless the ten is
+    // shown. A column of numbers that does not add up reads as a mistake even
+    // when the total is right, and the total is the number they will pay.
+    if (q.firstRideOff) rows.push(`<div class="q-row"><span>First ride discount</span><b>&minus;${money(q.firstRideOff)}</b></div>`);
     // Named as covering both directions, because that is the question a
     // customer asks when they see one toll line on a two-way trip.
     if (q.toll)    rows.push(`<div class="q-row"><span>Tolls <i>${both ? 'both ways, at cost' : 'at cost'}</i></span><b>${money(q.toll)}</b></div>`);
