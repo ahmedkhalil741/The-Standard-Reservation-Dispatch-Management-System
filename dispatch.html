@@ -419,7 +419,7 @@
     <div>
       <h1>Dispatch</h1>
       <p class="sub" style="margin:0" id="topSub">Upcoming rides</p>
-      <p class="build" id="buildLine">Version 10 Oct 2026, 8:53pm</p>
+      <p class="build" id="buildLine">Version 25 Dec 2026, paid how on every ride</p>
     </div>
     <button class="btn-line" id="refresh">Refresh</button>
     <button class="btn-line" id="signout">Sign out</button>
@@ -801,7 +801,7 @@
   // The payment methods the fare engine knows how to price. Kept to the three
   // in _card-fee.js on purpose: a value it has never seen is a silent zero-fee
   // ride, which is the quietest way to lose money in this whole system.
-  const PAY_OPTS = ['Cash', 'Card', 'Zelle']
+  const PAY_OPTS = ['Cash', 'Card', 'Zelle', 'Venmo']
     .map((v) => '<option value="' + v + '">' + v + '</option>').join('');
 
   // "Cash" when both legs match, "Cash out / Card back" when they do not.
@@ -862,7 +862,7 @@
     }catch(e){ /* no autocomplete is worse than none of the page */ }
   }
 
-  const BUILD = '19 Dec 2026, round trips show both legs and can be paid two ways';
+  const BUILD = '25 Dec 2026, paid how on every ride';
   (async function checkBuild(){
     try {
       const res = await fetch(location.pathname + '?v=' + Date.now(), { cache: 'no-store' });
@@ -1817,9 +1817,9 @@
           // noise on every card.
           '<div class="fare-split-pay" hidden>' +
             '<span class="lbl sp-head">Paid how</span>' +
-            '<label><span class="lbl">Out</span>' +
+            '<label><span class="lbl sp-out">Out</span>' +
               '<select class="fare-in f-pay1">' + PAY_OPTS + '</select></label>' +
-            '<label><span class="lbl">Back</span>' +
+            '<label class="sp-back"><span class="lbl">Back</span>' +
               '<select class="fare-in f-pay2">' + PAY_OPTS + '</select></label>' +
           '</div>' +
           '<div class="fare-first" hidden>' +
@@ -1886,12 +1886,15 @@
       const box = payPick.closest('.fare-box');
       const n = (v) => { const x = parseFloat(String(v || '').trim()); return isFinite(x) && x >= 0 ? x : 0; };
       const a = box.querySelector('.f-pay1').value;
-      const b = box.querySelector('.f-pay2').value;
+      const sp = box.querySelector('.fare-split-pay');
+      sp.dataset.touched = '1';
+      // A one-way has a single dropdown, so it stands for the whole ride.
+      const b = sp.dataset.round ? box.querySelector('.f-pay2').value : a;
       const legs = (a === 'Card' ? 1 : 0) + (b === 'Card' ? 1 : 0);
       const whole = n(box.querySelector('.f-fare').value) + n(box.querySelector('.f-toll').value);
       const basis = legs === 2 ? whole : legs === 1 ? whole / 2 : 0;
       box.querySelector('.f-card').value =
-        basis > 0 ? (Math.round((basis * 0.026 + 0.15) * 100) / 100).toFixed(2) : '';
+        basis > 0 ? (Math.round((basis * 0.026 + 0.15) / 0.974 * 100) / 100).toFixed(2) : '';
       fareBoxSum(box);
     }
   });
@@ -2097,15 +2100,21 @@
         // anything else sets both to the same thing.
         const sp = box.querySelector('.fare-split-pay');
         const hasReturn = Boolean(ride.returnWhen || ride.returnPickup || ride.returnDropoff);
-        sp.hidden = !hasReturn;
-        if (hasReturn) {
+        sp.hidden = false;
+        sp.dataset.round = hasReturn ? '1' : '';
+        delete sp.dataset.touched;
+        sp.querySelector('.sp-out').style.display = hasReturn ? '' : 'none';
+        sp.querySelector('.sp-back').style.display = hasReturn ? '' : 'none';
+        {
           const raw = String(ride.payMethod || '').trim();
           const parts = raw.split('/').map((x) => x.replace(/\b(out|back)\b/gi, '').trim());
           // An unrecognised value falls back to Cash rather than to the first
           // option by accident - a wrong default that quietly adds a card fee
           // is worse than one that quietly does not.
-          const pick = (v) => ['Cash', 'Card', 'Zelle']
-            .find((o) => o.toLowerCase() === String(v || '').toLowerCase()) || 'Cash';
+          // "Square" and "Apple Pay" on older rows are card payments.
+          const pick = (v) => /card|square|apple pay/i.test(v || '') ? 'Card'
+            : ['Cash', 'Zelle', 'Venmo']
+              .find((o) => o.toLowerCase() === String(v || '').toLowerCase()) || 'Cash';
           sp.querySelector('.f-pay1').value = pick(parts[0]);
           sp.querySelector('.f-pay2').value = pick(parts.length > 1 ? parts[1] : parts[0]);
         }
@@ -2131,9 +2140,9 @@
       fareEl.value = Math.max(0, Math.round((n(fareEl.value) - 10) * 100) / 100);
       box.querySelector('.f-disc').value = 10;
       box.querySelector('.f-why').value = 'First ride';
-      if(/card/i.test(ride.payMethod || '')){
+      if(n(box.querySelector('.f-card').value) > 0){
         const basis = n(fareEl.value) + n(box.querySelector('.f-toll').value);
-        box.querySelector('.f-card').value = (Math.round((basis * 0.026 + 0.15) * 100) / 100).toFixed(2);
+        box.querySelector('.f-card').value = (Math.round((basis * (/out|back/i.test(ride.payMethod || '') ? 0.5 : 1) * 0.026 + 0.15) / 0.974 * 100) / 100).toFixed(2);
       }
       firstOff.closest('.fare-first').hidden = true;
       fareBoxSum(box);
@@ -2403,11 +2412,12 @@
       const discount = box.querySelector('.f-disc').value.trim();
       const discountReason = box.querySelector('.f-why').value.trim();
 
-      // Sent only for a round trip. On a one-way the row keeps the payment
-      // method it was booked with, which is the one place it is still set.
+      // Sent only when a dropdown was actually changed, so correcting a toll
+      // never rewrites how the ride was paid.
       const sp = box.querySelector('.fare-split-pay');
-      const payMethod = (sp && !sp.hidden)
-        ? payLabel(sp.querySelector('.f-pay1').value, sp.querySelector('.f-pay2').value)
+      const pay1 = sp.querySelector('.f-pay1').value;
+      const payMethod = sp.dataset.touched
+        ? payLabel(pay1, sp.dataset.round ? sp.querySelector('.f-pay2').value : pay1)
         : '';
 
       if(baseFare === ''){
